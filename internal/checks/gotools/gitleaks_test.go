@@ -577,3 +577,42 @@ func TestGitleaksVariousFileTypes(t *testing.T) {
 	// Should succeed with clean files (no secrets)
 	assert.NoError(t, err)
 }
+
+// TestRunGitleaks_AllFilesHonorsGitleaksIgnore is a regression test: in
+// all-files mode a finding listed in .gitleaksignore (file:rule:line, the
+// repository-relative fingerprint form) must be suppressed. Passing the
+// absolute repository root as --source made every finding path absolute,
+// so no .gitleaksignore entry could ever match.
+func (s *GitleaksCheckTestSuite) TestRunGitleaks_AllFilesHonorsGitleaksIgnore() {
+	if _, err := exec.LookPath("gitleaks"); err != nil {
+		s.T().Skip("gitleaks not available")
+	}
+
+	// A GitHub-PAT-shaped value, assembled at runtime so no token-like
+	// literal sits in this source file. It is on line 3 of leak.txt.
+	token := "ghp" + "_" + "Zq8RnT2xV5mK9pL3" + "wY7cB1dF6hJ4sA0gE2uQ"
+	content := "first line\nsecond line\ntoken = " + token + "\n"
+	s.Require().NoError(os.WriteFile("leak.txt", []byte(content), 0o600))
+
+	check := NewGitleaksCheck() // no config: all-files mode
+
+	err := check.Run(context.Background(), []string{"leak.txt"})
+	s.Require().Error(err, "gitleaks must detect the fixture before the allowlist test means anything")
+
+	s.Require().NoError(os.WriteFile(".gitleaksignore", []byte("leak.txt:github-pat:3\n"), 0o600))
+
+	err = check.Run(context.Background(), []string{"leak.txt"})
+	s.NoError(err, "a finding listed in .gitleaksignore must be suppressed in all-files mode")
+}
+
+// TestWorkingTreeScanArgs_RelativeSource guards the fix above without
+// needing a gitleaks binary: the working-tree scan must use a relative
+// source so finding paths match repository-relative .gitleaksignore
+// entries.
+func TestWorkingTreeScanArgs_RelativeSource(t *testing.T) {
+	args := workingTreeScanArgs()
+	assert.Equal(t, []string{"detect", "--no-git", "--source", ".", "--verbose"}, args)
+	for _, arg := range args {
+		assert.False(t, filepath.IsAbs(arg), "working-tree scan argument %q must not be an absolute path", arg)
+	}
+}

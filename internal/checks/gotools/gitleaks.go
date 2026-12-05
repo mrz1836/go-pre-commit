@@ -135,7 +135,7 @@ func (c *GitleaksCheck) runGitleaks(ctx context.Context, files []string) error {
 
 	if scanAllFiles {
 		// Scan all files mode (original behavior)
-		args = []string{"detect", "--no-git", "--source", repoRoot, "--verbose"}
+		args = workingTreeScanArgs()
 	} else {
 		// Scan changed files mode using git detection
 		commitRange, gitErr := c.getGitCommitRange(ctx, repoRoot)
@@ -149,7 +149,7 @@ func (c *GitleaksCheck) runGitleaks(ctx context.Context, files []string) error {
 			}
 		} else {
 			// Fallback: scan all files if git detection fails
-			args = []string{"detect", "--no-git", "--source", repoRoot, "--verbose"}
+			args = workingTreeScanArgs()
 		}
 	}
 
@@ -209,6 +209,17 @@ func (c *GitleaksCheck) runGitleaks(ctx context.Context, files []string) error {
 	}
 
 	return nil
+}
+
+// workingTreeScanArgs returns the arguments for a gitleaks scan of the
+// working tree. The source is "." rather than the absolute repository root:
+// the command runs with its working directory set to the repository root,
+// and a relative source keeps finding paths repository-relative, which is
+// the form .gitleaksignore fingerprints (file:rule:line) are written in.
+// With an absolute source every finding path is absolute, so no
+// .gitleaksignore entry can match.
+func workingTreeScanArgs() []string {
+	return []string{"detect", "--no-git", "--source", ".", "--verbose"}
 }
 
 // findGitleaksConfig searches for .gitleaks.toml in standard locations
