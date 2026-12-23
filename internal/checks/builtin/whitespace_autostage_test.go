@@ -3,9 +3,7 @@ package builtin
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +12,7 @@ import (
 
 	"github.com/mrz1836/go-pre-commit/internal/config"
 	prerrors "github.com/mrz1836/go-pre-commit/internal/errors"
+	"github.com/mrz1836/go-pre-commit/internal/testutil"
 )
 
 func TestNewWhitespaceCheckWithConfig(t *testing.T) {
@@ -92,27 +91,13 @@ func TestNewWhitespaceCheckWithConfig(t *testing.T) {
 }
 
 func TestWhitespaceCheck_Run_WithAutoStage(t *testing.T) {
-	// Skip if not in a git repository or git is not available
-	if !isGitAvailable() || !isInGitRepo() {
-		t.Skip("Skipping auto-stage tests: git not available or not in git repository")
-	}
-
-	// Create temporary directory within the repository
-	tmpDir, err := os.MkdirTemp(".", "whitespace_test")
-	require.NoError(t, err)
-	defer func() {
-		// Unstage any files that were staged during the test to avoid leaving orphaned index entries
-		if resetErr := exec.CommandContext(context.Background(), "git", "reset", "HEAD", tmpDir).Run(); resetErr != nil { //nolint:gosec // test cleanup with controlled input
-			t.Logf("Failed to unstage files in %s: %v", tmpDir, resetErr)
-		}
-		if removeErr := os.RemoveAll(tmpDir); removeErr != nil {
-			t.Logf("Failed to remove temp dir %s: %v", tmpDir, removeErr)
-		}
-	}()
+	// Use a throwaway repository: staging in the project's own one races with
+	// any other git process for .git/index.lock
+	t.Chdir(testutil.NewGitRepo(t))
 
 	// Create test file with whitespace issues
-	testFile := filepath.Join(tmpDir, "test.go")
-	err = os.WriteFile(testFile, []byte("package main   \n\nfunc main() {  \n}"), 0o600)
+	testFile := "test.go"
+	err := os.WriteFile(testFile, []byte("package main   \n\nfunc main() {  \n}"), 0o600)
 	require.NoError(t, err)
 
 	// Create config with auto-staging enabled
@@ -139,11 +124,6 @@ func TestWhitespaceCheck_Run_WithAutoStage(t *testing.T) {
 
 	check := NewWhitespaceCheckWithConfig(cfg)
 
-	// Ensure file is not staged initially
-	if resetErr := exec.CommandContext(context.Background(), "git", "reset", "HEAD", testFile).Run(); resetErr != nil { //nolint:gosec // test code with controlled input
-		t.Logf("Failed to reset git HEAD for %s: %v", testFile, resetErr)
-	}
-
 	// Run the check
 	err = check.Run(context.Background(), []string{testFile})
 
@@ -157,12 +137,7 @@ func TestWhitespaceCheck_Run_WithAutoStage(t *testing.T) {
 	assert.Equal(t, expected, string(content))
 
 	// Check that the file was staged
-	cmd := exec.CommandContext(context.Background(), "git", "diff", "--cached", "--name-only")
-	output, err := cmd.Output()
-	require.NoError(t, err)
-
-	staged := strings.TrimSpace(string(output))
-	assert.Contains(t, staged, filepath.Base(testFile))
+	assert.Equal(t, testFile, testutil.RunGit(t, ".", "diff", "--cached", "--name-only"))
 }
 
 func TestWhitespaceCheck_Run_AutoStageError(t *testing.T) {
@@ -213,26 +188,13 @@ func TestWhitespaceCheck_Run_AutoStageError(t *testing.T) {
 }
 
 func TestWhitespaceCheck_StageFiles(t *testing.T) {
-	if !isGitAvailable() || !isInGitRepo() {
-		t.Skip("Skipping git staging tests: git not available or not in git repository")
-	}
-
-	// Create temporary directory within the repository
-	tmpDir, err := os.MkdirTemp(".", "stage_test")
-	require.NoError(t, err)
-	defer func() {
-		// Unstage any files that were staged during the test to avoid leaving orphaned index entries
-		if resetErr := exec.CommandContext(context.Background(), "git", "reset", "HEAD", tmpDir).Run(); resetErr != nil { //nolint:gosec // test cleanup with controlled input
-			t.Logf("Failed to unstage files in %s: %v", tmpDir, resetErr)
-		}
-		if removeErr := os.RemoveAll(tmpDir); removeErr != nil {
-			t.Logf("Failed to remove temp dir %s: %v", tmpDir, removeErr)
-		}
-	}()
+	// Use a throwaway repository: staging in the project's own one races with
+	// any other git process for .git/index.lock
+	t.Chdir(testutil.NewGitRepo(t))
 
 	// Create test file
-	testFile := filepath.Join(tmpDir, "test.txt")
-	err = os.WriteFile(testFile, []byte("test content"), 0o600)
+	testFile := "test.txt"
+	err := os.WriteFile(testFile, []byte("test content"), 0o600)
 	require.NoError(t, err)
 
 	cfg := &config.Config{
@@ -241,22 +203,12 @@ func TestWhitespaceCheck_StageFiles(t *testing.T) {
 
 	check := NewWhitespaceCheckWithConfig(cfg)
 
-	// Ensure file is not staged initially
-	if resetErr := exec.CommandContext(context.Background(), "git", "reset", "HEAD", testFile).Run(); resetErr != nil { //nolint:gosec // test code with controlled input
-		t.Logf("Failed to reset git HEAD for %s: %v", testFile, resetErr)
-	}
-
 	// Stage the file
 	err = check.stageFiles(context.Background(), []string{testFile})
 	require.NoError(t, err)
 
 	// Verify file was staged
-	cmd := exec.CommandContext(context.Background(), "git", "diff", "--cached", "--name-only")
-	output, err := cmd.Output()
-	require.NoError(t, err)
-
-	staged := strings.TrimSpace(string(output))
-	assert.Contains(t, staged, filepath.Base(testFile))
+	assert.Equal(t, testFile, testutil.RunGit(t, ".", "diff", "--cached", "--name-only"))
 }
 
 func TestWhitespaceCheck_AutoStageFields(t *testing.T) {
@@ -283,16 +235,4 @@ func TestWhitespaceCheck_AutoStageFields(t *testing.T) {
 	check3 := NewWhitespaceCheckWithConfig(cfg)
 	assert.True(t, check3.autoStage)
 	assert.Equal(t, cfg, check3.config)
-}
-
-// Helper functions
-
-func isGitAvailable() bool {
-	_, err := exec.LookPath("git")
-	return err == nil
-}
-
-func isInGitRepo() bool {
-	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--git-dir")
-	return cmd.Run() == nil
 }
